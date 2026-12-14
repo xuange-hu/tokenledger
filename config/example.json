@@ -1,0 +1,6 @@
+{
+  "budgets": {"task-alpha": 0.05},
+  "runaway_threshold": 8,
+  "window_seconds": 300,
+  "prices": {"local-mimo": [0.0, 0.0]}
+}

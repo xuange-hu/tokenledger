@@ -1,0 +1,2 @@
+{"agent":"a1","task":"task-alpha","model":"gpt-4o-mini","in":1200,"out":300,"ts":"2026-01-01T00:00:00","tool":"search"}
+{"agent":"a1","task":"task-alpha","model":"gpt-4o-mini","in":1500,"out":400,"ts":"2026-01-01T00:01:00","tool":"search"}
