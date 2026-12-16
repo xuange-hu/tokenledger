@@ -135,6 +135,7 @@ def audit(trace_path: str, config_path: str | None = None) -> Report:
     ceiling = int(cfg.get("token_ceiling", 100000))
 
     recent: dict[tuple[str, str], deque] = {}
+    no_ts_counts: dict[tuple[str, str], int] = {}
     try:
         with open(trace_path, encoding="utf-8") as fh:
             lines = list(enumerate(fh, 1))
@@ -189,17 +190,17 @@ def audit(trace_path: str, config_path: str | None = None) -> Report:
 
         ts = _parse_ts(entry.get("ts"))
         qkey = (agent, tool)
-        dq = recent.setdefault(qkey, deque())
         if ts is not None:
+            dq = recent.setdefault(qkey, deque())
             dq.append(ts)
             while dq and (ts - dq[0]).total_seconds() > window:
                 dq.popleft()
             if len(dq) >= threshold:
                 add("TL002", f"agent={agent} tool={tool} calls={len(dq)} window={window}s")
         else:
-            dq.append(None)  # type: ignore[arg-type]
-            if len(dq) >= threshold:
-                add("TL002", f"agent={agent} tool={tool} calls={len(dq)} (no timestamp)")
+            no_ts_counts[qkey] = no_ts_counts.get(qkey, 0) + 1
+            if no_ts_counts[qkey] >= threshold:
+                add("TL002", f"agent={agent} tool={tool} calls={no_ts_counts[qkey]} (no timestamp)")
 
     if not report.findings:
         report.notes.append("no budget breach or runaway loop detected; absence of findings is not proof of safety")
