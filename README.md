@@ -10,10 +10,21 @@ Cost model: (in*price_in + out*price_out)/1e6, prices overridable via config. / 
 
 ```bash
 cd tokenledger
-python -m pip install -e .
+python -m pip install "tokenledger @ git+https://github.com/xuange-hu/tokenledger@v1"
 python -m tokenledger --trace config/example-trace.jsonl --config config/example.json
 python -m tokenledger --trace config/example-trace.jsonl --format json
 python -m tokenledger --trace config/example-trace.jsonl --fail-on high
+```
+
+第一条命令输出：
+
+```text
+tokenledger report
+  calls       : 2
+  total cost  : $0.000825
+  task task-alpha: $0.000825
+  note: no budget breach or runaway loop detected; absence of findings is not proof of safety
+  note: prices are indicative defaults; override with config.prices for your billing reality
 ```
 
 ## 输出
