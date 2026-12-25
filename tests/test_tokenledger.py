@@ -81,3 +81,8 @@ def test_fail_on_gate(tmp_path):
     report = audit(write_trace(tmp_path, [row(model="mystery")]))
     assert passes(report, "none")
     assert not passes(report, "medium")
+
+def test_missing_input_exits_two(tmp_path):
+    import importlib
+    cli = importlib.import_module("tokenledger.__main__")
+    assert cli.main(['--trace', str(tmp_path / "missing-input")]) == 2
