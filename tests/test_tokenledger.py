@@ -86,3 +86,45 @@ def test_missing_input_exits_two(tmp_path):
     import importlib
     cli = importlib.import_module("tokenledger.__main__")
     assert cli.main(['--trace', str(tmp_path / "missing-input")]) == 2
+
+
+def test_mixed_naive_and_aware_timestamps_do_not_crash(tmp_path):
+    rows = [row(ts="2026-01-01T00:00:00"), row(ts="2026-01-01T00:00:01Z"), row(ts="2026-01-01T00:00:02+08:00")]
+    report = audit(write_trace(tmp_path, rows))
+    assert report.calls == 3
+    assert report.errors == []
+
+
+def test_invalid_or_missing_config_is_an_error(tmp_path):
+    trace = write_trace(tmp_path, [row()])
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    report = audit(trace, str(bad))
+    assert report.errors and "invalid config" in report.errors[0]
+    missing = audit(trace, str(tmp_path / "nope.json"))
+    assert missing.errors and "nope.json" in missing.errors[0]
+
+
+def test_malformed_config_values_fall_back_to_defaults(tmp_path):
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps({
+        "runaway_threshold": "many",
+        "window_seconds": None,
+        "token_ceiling": True,
+        "prices": ["not", "a", "dict"],
+        "budgets": 5,
+    }), encoding="utf-8")
+    report = audit(write_trace(tmp_path, [row(model="gpt-4o")]), str(cfg))
+    assert report.errors == []
+    assert report.calls == 1
+    assert report.total_cost > 0
+
+
+def test_non_finite_and_negative_tokens_are_ignored(tmp_path):
+    path = tmp_path / "trace.jsonl"
+    path.write_text(json.dumps(row(**{"in": float("nan"), "out": -500, "model": "gpt-4o"})) + "\n", encoding="utf-8")
+    report = audit(str(path))
+    assert report.total_cost == 0.0
+    payload = json.loads(render_json(report))
+    assert payload["total_cost_usd"] == 0.0
+    assert "NaN" not in render_json(report)

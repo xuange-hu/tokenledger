@@ -35,6 +35,8 @@ tokenledger report
 - text：人读报告，含每条 finding 的证据行与 note。
 - json：机器消费，字段与 text 来自同一对象；`--fail-on` 控制 findings 退出码；解析或 I/O 错误固定退出 2。
 - 零命中时强制输出 note："未命中不等于安全"。
+- `--config` 指向缺失、非法 JSON 或非对象文件时记入 `errors` 并退出 2，不会静默忽略预算；配置里的非法数值（阈值、窗口、上限、价格表类型不对）回退到默认值。
+- 时间戳统一归一到 UTC，naive 与带时区混写不会崩溃；非有限或负的 token 数按 0 处理。
 
 ## 设计要点
 

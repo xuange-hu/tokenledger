@@ -7,10 +7,11 @@ line number and the raw line as evidence.
 from __future__ import annotations
 
 import json
+import math
 import os
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 SEV_ORDER = {s: i for i, s in enumerate(SEVERITIES)}
@@ -95,112 +96,134 @@ class Report:
 
 def _as_float(value: object) -> float:
     try:
-        return float(value)  # type: ignore[arg-type]
+        number = float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return 0.0
+    return number if math.isfinite(number) else 0.0
+
+
+def _as_int(value: object, default: int, minimum: int) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        number = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return number if number >= minimum else default
 
 
 def _parse_ts(value: object) -> datetime | None:
     if not isinstance(value, str):
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 def load_config(path: str | None) -> dict:
-    """Load optional JSON config. Missing file is not an error."""
+    """Load optional JSON config. No path means no config; a bad path raises."""
     if not path:
         return {}
-    try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError("config must be a JSON object")
+    return data
 
 
 def audit(trace_path: str, config_path: str | None = None) -> Report:
     """Audit one JSONL trace file. Absence of findings is not proof of safety."""
     report = Report()
-    cfg = load_config(config_path)
+    try:
+        cfg = load_config(config_path)
+    except OSError as exc:
+        report.errors.append(f"{config_path}: {exc}")
+        return report
+    except ValueError as exc:
+        report.errors.append(f"{config_path}: invalid config: {exc}")
+        return report
     prices = dict(DEFAULT_PRICES)
-    for name, pair in (cfg.get("prices") or {}).items():
-        if isinstance(pair, list) and len(pair) == 2:
+    raw_prices = cfg.get("prices") if isinstance(cfg.get("prices"), dict) else {}
+    for name, pair in raw_prices.items():
+        if isinstance(pair, (list, tuple)) and len(pair) == 2:
             prices[str(name)] = (_as_float(pair[0]), _as_float(pair[1]))
-    budgets = {str(k): _as_float(v) for k, v in (cfg.get("budgets") or {}).items()}
-    threshold = int(cfg.get("runaway_threshold", 10))
-    window = int(cfg.get("window_seconds", 300))
-    ceiling = int(cfg.get("token_ceiling", 100000))
+    raw_budgets = cfg.get("budgets") if isinstance(cfg.get("budgets"), dict) else {}
+    budgets = {str(k): _as_float(v) for k, v in raw_budgets.items()}
+    threshold = _as_int(cfg.get("runaway_threshold", 10), 10, 1)
+    window = _as_int(cfg.get("window_seconds", 300), 300, 0)
+    ceiling = _as_int(cfg.get("token_ceiling", 100000), 100000, 0)
 
     recent: dict[tuple[str, str], deque] = {}
     no_ts_counts: dict[tuple[str, str], int] = {}
     try:
-        with open(trace_path, encoding="utf-8") as fh:
-            lines = list(enumerate(fh, 1))
+        fh = open(trace_path, encoding="utf-8")
     except OSError as exc:
         report.errors.append(f"{trace_path}: {exc}")
         return report
 
     rel = os.path.basename(trace_path)
     seen_unknown = False
-    for lineno, raw in lines:
-        text = raw.strip()
-        if not text:
-            continue
-        try:
-            entry = json.loads(text)
-        except ValueError as exc:
-            report.errors.append(f"{rel}:{lineno}: invalid JSON: {exc}")
-            continue
-        if not isinstance(entry, dict):
-            report.errors.append(f"{rel}:{lineno}: expected JSON object")
-            continue
-        report.calls += 1
-        agent = str(entry.get("agent") or "unknown")
-        tool = str(entry.get("tool") or "none")
-        task = entry.get("task")
-        model = str(entry.get("model") or "unknown")
+    with fh:
+        for lineno, raw in enumerate(fh, 1):
+            text = raw.strip()
+            if not text:
+                continue
+            try:
+                entry = json.loads(text)
+            except ValueError as exc:
+                report.errors.append(f"{rel}:{lineno}: invalid JSON: {exc}")
+                continue
+            if not isinstance(entry, dict):
+                report.errors.append(f"{rel}:{lineno}: expected JSON object")
+                continue
+            report.calls += 1
+            agent = str(entry.get("agent") or "unknown")
+            tool = str(entry.get("tool") or "none")
+            task = entry.get("task")
+            model = str(entry.get("model") or "unknown")
 
-        def add(rule_id: str, evidence: str = text[:200]) -> None:
-            rule = RULE_BY_ID[rule_id]
-            report.findings.append(Finding(rel, lineno, rule.id, rule.title,
-                                           rule.severity, rule.why, evidence))
+            def add(rule_id: str, evidence: str = text[:200]) -> None:
+                rule = RULE_BY_ID[rule_id]
+                report.findings.append(Finding(rel, lineno, rule.id, rule.title,
+                                               rule.severity, rule.why, evidence))
 
-        if not task:
-            add("TL003")
-        if model not in prices:
-            if not seen_unknown:
-                add("TL004")
-                seen_unknown = True
-        tin = _as_float(entry.get("in"))
-        tout = _as_float(entry.get("out"))
-        if tin + tout > ceiling:
-            add("TL005")
-        pin, pout = prices.get(model, (0.0, 0.0))
-        cost = (tin * pin + tout * pout) / 1_000_000.0
-        report.total_cost += cost
-        report.by_agent[agent] = report.by_agent.get(agent, 0.0) + cost
-        if task:
-            key = str(task)
-            report.by_task[key] = report.by_task.get(key, 0.0) + cost
-            if key in budgets and report.by_task[key] > budgets[key]:
-                add("TL001", f"task={key} spend={report.by_task[key]:.6f} budget={budgets[key]:.6f}")
+            if not task:
+                add("TL003")
+            if model not in prices:
+                if not seen_unknown:
+                    add("TL004")
+                    seen_unknown = True
+            tin = max(0.0, _as_float(entry.get("in")))
+            tout = max(0.0, _as_float(entry.get("out")))
+            if tin + tout > ceiling:
+                add("TL005")
+            pin, pout = prices.get(model, (0.0, 0.0))
+            cost = (tin * pin + tout * pout) / 1_000_000.0
+            report.total_cost += cost
+            report.by_agent[agent] = report.by_agent.get(agent, 0.0) + cost
+            if task:
+                key = str(task)
+                report.by_task[key] = report.by_task.get(key, 0.0) + cost
+                if key in budgets and report.by_task[key] > budgets[key]:
+                    add("TL001", f"task={key} spend={report.by_task[key]:.6f} budget={budgets[key]:.6f}")
 
-        ts = _parse_ts(entry.get("ts"))
-        qkey = (agent, tool)
-        if ts is not None:
-            dq = recent.setdefault(qkey, deque())
-            dq.append(ts)
-            while dq and (ts - dq[0]).total_seconds() > window:
-                dq.popleft()
-            if len(dq) >= threshold:
-                add("TL002", f"agent={agent} tool={tool} calls={len(dq)} window={window}s")
-        else:
-            no_ts_counts[qkey] = no_ts_counts.get(qkey, 0) + 1
-            if no_ts_counts[qkey] >= threshold:
-                add("TL002", f"agent={agent} tool={tool} calls={no_ts_counts[qkey]} (no timestamp)")
+            ts = _parse_ts(entry.get("ts"))
+            qkey = (agent, tool)
+            if ts is not None:
+                dq = recent.setdefault(qkey, deque())
+                dq.append(ts)
+                while dq and (ts - dq[0]).total_seconds() > window:
+                    dq.popleft()
+                if len(dq) >= threshold:
+                    add("TL002", f"agent={agent} tool={tool} calls={len(dq)} window={window}s")
+            else:
+                no_ts_counts[qkey] = no_ts_counts.get(qkey, 0) + 1
+                if no_ts_counts[qkey] >= threshold:
+                    add("TL002", f"agent={agent} tool={tool} calls={no_ts_counts[qkey]} (no timestamp)")
 
     if not report.findings:
         report.notes.append("no budget breach or runaway loop detected; absence of findings is not proof of safety")
